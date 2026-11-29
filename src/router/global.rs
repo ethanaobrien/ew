@@ -62,13 +62,13 @@ static ASSET_VERSIONS: &[AssetVersion] = &[
     AssetVersion { region: "JP", platform: "iOS",     version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "96615485374096183e4e0ce900671910", latest: false },
 
     // Re-written client versions 3.0.0 - 
-    AssetVersion { region: "JP", platform: "Windows", version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "d2fb938ca46519dafcea8d23e3206cc7", latest: true },
-    AssetVersion { region: "JP", platform: "Android", version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "0f9ec647a4acbc34b4c155ef74780925", latest: true },
-    AssetVersion { region: "JP", platform: "iOS",     version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "ccc5f93f403c7c7f7515716cc5cd72ae", latest: true },
+    AssetVersion { region: "JP", platform: "Windows", version: "690e288e04f748749de26851f838bac9", hash: "d2fb938ca46519dafcea8d23e3206cc7", latest: true },
+    AssetVersion { region: "JP", platform: "Android", version: "690e288e04f748749de26851f838bac9", hash: "0f9ec647a4acbc34b4c155ef74780925", latest: true },
+    AssetVersion { region: "JP", platform: "iOS",     version: "690e288e04f748749de26851f838bac9", hash: "ccc5f93f403c7c7f7515716cc5cd72ae", latest: true },
 
 
-    AssetVersion { region: "JP", platform: "Linux",   version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "", latest: true },
-    AssetVersion { region: "JP", platform: "macOS",   version: "a984f9b4c8b64f3e81f0bf11cb9c26fb", hash: "", latest: true },
+    AssetVersion { region: "JP", platform: "Linux",   version: "690e288e04f748749de26851f838bac9", hash: "", latest: true },
+    AssetVersion { region: "JP", platform: "macOS",   version: "690e288e04f748749de26851f838bac9", hash: "", latest: true },
 
     //AssetVersion { region: "JP", platform: "WebGL",   version: "4c921d2443335e574a82e04ec9ea243c", hash: "e1ff7c74b20c8d216507972b6f24b9df", latest: true },
 ];
