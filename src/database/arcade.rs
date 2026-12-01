@@ -297,6 +297,17 @@ pub fn last_machine_of_cards(cards: &[String]) -> Option<String> {
     Some(machine_id)
 }
 
+pub fn database_path() -> &'static str {
+    DATABASE.get_path()
+}
+
+// The ledger rows of one account, re-attributed inside the caller's transaction
+// with arcade.db attached as `schema`
+pub fn move_plays(conn: &rusqlite::Connection, schema: &str, from: i64, to: i64) -> Result<(), rusqlite::Error> {
+    conn.execute(&format!("UPDATE {}.plays SET user_id=?1 WHERE user_id=?2", schema), params!(to, from))?;
+    Ok(())
+}
+
 pub fn insert_play(machine_id: &str, user_id: i64, live_id: i64, level: i64, score: i64, rank: i64, cleared: bool) {
     DATABASE.lock_and_exec(
         "INSERT INTO plays (machine_id, user_id, live_id, level, score, rank, at, cleared) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -313,6 +324,15 @@ pub fn backdate_machine_for_test(machine_id: &str, last_seen: i64) {
 
 pub fn play_count(machine_id: &str) -> i64 {
     DATABASE.lock_and_select_type("SELECT COUNT(*) FROM plays WHERE machine_id=?1", params!(machine_id)).unwrap_or(0)
+}
+
+// The songs cabinets have played, the most recently played first
+pub fn recently_played_lives(limit: i64) -> Vec<i64> {
+    let lives = DATABASE.lock_and_select_all(
+        "SELECT live_id FROM plays GROUP BY live_id ORDER BY MAX(id) DESC LIMIT ?1",
+        params!(limit)
+    ).unwrap_or_else(|_| array![]);
+    lives.members().filter_map(|id| id.as_i64()).collect()
 }
 
 // The cabinet's ledger, newest first. Only the tests read it back today - the

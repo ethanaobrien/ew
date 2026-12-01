@@ -468,6 +468,33 @@ pub fn update_live_mission_data(user: &mut JsonValue, data: &JsonValue) {
     user["live_mission_list"].push(rv.clone()).unwrap();
 }
 
+// Folds another account's song records into this one: per song and level the
+// better high score and max combo, the clear counts added together, and every
+// live mission either account cleared.
+pub fn merge_live_records(user: &mut JsonValue, from: &JsonValue) {
+    if !user["live_list"].is_array() {
+        user["live_list"] = array![];
+    }
+    for record in from["live_list"].members() {
+        let existing = user["live_list"].members_mut().find(|current|
+            current["master_live_id"] == record["master_live_id"] && current["level"] == record["level"]
+        );
+        let Some(current) = existing else {
+            user["live_list"].push(record.clone()).unwrap();
+            continue;
+        };
+        for key in ["high_score", "max_combo", "updated_time"] {
+            if record[key].as_i64().unwrap_or(0) > current[key].as_i64().unwrap_or(0) {
+                current[key] = record[key].clone();
+            }
+        }
+        current["clear_count"] = (current["clear_count"].as_i64().unwrap_or(0) + record["clear_count"].as_i64().unwrap_or(0)).into();
+    }
+    for record in from["live_mission_list"].members() {
+        update_live_mission_data(user, record);
+    }
+}
+
 fn get_live_mission_completed_ids(user: &JsonValue, live_id: i64, score: i64, combo: i64, clear_count: i64, level: i64, full_combo: bool, all_perfect: bool) -> Option<JsonValue> {
     let live_info = &databases::LIVE_LIST[live_id.to_string()];
     let mut out = array![];

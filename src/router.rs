@@ -1,5 +1,8 @@
 pub mod start;
 pub mod arcade;
+pub mod arcade_ranking;
+pub mod arcade_profile;
+pub mod arcade_options;
 pub mod global;
 pub mod login;
 pub mod userdata;

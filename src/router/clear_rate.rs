@@ -161,6 +161,43 @@ pub fn purge_live(live_id: i64) {
     invalidate_cache();
 }
 
+pub fn database_path() -> &'static str {
+    DATABASE.get_path()
+}
+
+// Hands every board entry of one account to another, inside the caller's
+// transaction, with live_statistics.db attached as `schema`. An account that is
+// already on a board keeps the better of the two scores.
+pub fn move_board_entries(conn: &rusqlite::Connection, schema: &str, from: i64, to: i64) -> Result<(), rusqlite::Error> {
+    let boards: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(&format!("SELECT live_id, score_data FROM {}.scores", schema))?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (live_id, stored) in boards {
+        let scores = jzon::parse(&stored).unwrap_or_else(|_| array![]);
+        let Some(moved) = scores.members().find(|entry| entry["user"].as_i64() == Some(from)) else {
+            continue;
+        };
+        let score = moved["score"].as_i64().unwrap_or(0);
+        let mut rest = array![];
+        for entry in scores.members().filter(|entry| entry["user"].as_i64() != Some(from)) {
+            rest.push(entry.clone()).unwrap();
+        }
+        let board = merge_live_score(&rest, to, score).unwrap_or(rest);
+        conn.execute(
+            &format!("UPDATE {}.scores SET score_data=?1 WHERE live_id=?2", schema),
+            params!(jzon::stringify(board), live_id)
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn board_of(live_id: i64) -> JsonValue {
+    jzon::parse(&DATABASE.lock_and_select("SELECT score_data FROM scores WHERE live_id=?1", params!(live_id)).unwrap_or(String::from("[]"))).unwrap()
+}
+
 pub fn invalidate_cache() {
     crate::lock_onto_mutex!(CACHED_DATA).take();
     crate::lock_onto_mutex!(CACHED_HTML_DATA).take();
@@ -331,6 +368,13 @@ pub async fn ranking(req: HttpRequest, Session { key, body }: Session) -> impl R
     let self_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     let live = body["master_live_id"].as_i64().unwrap();
 
+    Api(Some(object!{
+        "ranking_list": ranking_list(live, self_id, protocol)
+    }))
+}
+
+// One song's board as the client's LiveRanking rows, best first
+pub fn ranking_list(live: i64, self_id: i64, protocol: u32) -> JsonValue {
     let info = DATABASE.lock_and_select("SELECT score_data FROM scores WHERE live_id=?1", params!(live)).unwrap_or(String::from("[]"));
     let scores = jzon::parse(&info).unwrap();
 
@@ -360,9 +404,7 @@ pub async fn ranking(req: HttpRequest, Session { key, body }: Session) -> impl R
         }).unwrap();
     }
 
-    Api(Some(object!{
-        "ranking_list": rank
-    }))
+    rank
 }
 
 fn get_html() -> JsonValue {

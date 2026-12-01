@@ -84,9 +84,24 @@ pub fn account_has_card(user_id: i64) -> bool {
 
 pub fn set_card(card_id: &str, user_id: i64) {
     userdata::get_userdata_database().lock_and_exec(
-        "INSERT INTO cards (card_id, user_id, created) VALUES (?1, ?2, ?3) ON CONFLICT(card_id) DO UPDATE SET user_id=?2",
+        "INSERT INTO cards (card_id, user_id, created) VALUES (?1, ?2, ?3)
+         ON CONFLICT(card_id) DO UPDATE SET own_account=CASE WHEN user_id=?2 THEN own_account ELSE 0 END, user_id=?2",
         params!(card_id, user_id, crate::router::global::timestamp() as i64)
     );
+}
+
+// A card-only account: made by a cabinet for a card nobody had linked, and never
+// reachable any other way. Only the first mapping written for a card counts.
+pub fn claim_card_for_own_account(card_id: &str, user_id: i64) -> bool {
+    userdata::get_userdata_database().lock_and_exec(
+        "INSERT OR IGNORE INTO cards (card_id, user_id, created, own_account) VALUES (?1, ?2, ?3, 1)",
+        params!(card_id, user_id, crate::router::global::timestamp() as i64)
+    );
+    card_user(card_id) == Some(user_id)
+}
+
+pub fn card_own_account(card_id: &str) -> Option<i64> {
+    userdata::get_userdata_database().lock_and_select_type("SELECT user_id FROM cards WHERE card_id=?1 AND own_account=1", params!(card_id)).ok()
 }
 
 pub fn import_card(card_id: &str, user_id: i64, created: i64) {
@@ -119,9 +134,48 @@ pub fn link_card(card_id: &str, user_id: i64) -> Result<(String, bool), String> 
         return Err(String::from("That account belongs to an arcade cabinet"));
     }
     let previous = card_user(&card);
-    set_card(&card, user_id);
+    let absorbed = match card_own_account(&card) {
+        Some(own) if own != user_id => {
+            absorb_card_account(&card, own, user_id).map_err(|e| format!("Could not move the card's progress: {}", e))?;
+            true
+        }
+        _ => {
+            set_card(&card, user_id);
+            false
+        }
+    };
     crate::router::arcade::card_relinked(&card);
-    Ok((card, previous.is_some_and(|p| p != user_id)))
+    Ok((card, !absorbed && previous.is_some_and(|p| p != user_id)))
+}
+
+// Folds a card's own account into the one it is being linked to and deletes it, in one
+// transaction across userdata.db, live_statistics.db and arcade.db. Its plays carry over;
+// its starter account (cards, decks, gems, items, EXP, bonds, missions, gifts) does not.
+fn absorb_card_account(card_id: &str, from: i64, to: i64) -> Result<(), rusqlite::Error> {
+    let mut conn = rusqlite::Connection::open(userdata::get_userdata_database().get_path())?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.execute("ATTACH DATABASE ?1 AS stats", params!(crate::router::clear_rate::database_path()))?;
+    conn.execute("ATTACH DATABASE ?1 AS arcade", params!(crate::database::arcade::database_path()))?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+    let source: String = tx.query_row("SELECT userdata FROM userdata WHERE user_id=?1", params!(from), |row| row.get(0))?;
+    let target: String = tx.query_row("SELECT userdata FROM userdata WHERE user_id=?1", params!(to), |row| row.get(0))?;
+    let source = jzon::parse(&source).unwrap_or(object!{});
+    let mut target = jzon::parse(&target).unwrap_or(object!{});
+    crate::router::live::merge_live_records(&mut target, &source);
+    tx.execute("UPDATE userdata SET userdata=?1 WHERE user_id=?2", params!(jzon::stringify(target), to))?;
+
+    crate::router::clear_rate::move_board_entries(&tx, "stats", from, to)?;
+    crate::database::arcade::move_plays(&tx, "arcade", from, to)?;
+
+    tx.execute("UPDATE cards SET user_id=?1, own_account=0 WHERE card_id=?2", params!(to, card_id))?;
+    for table in userdata::ACCOUNT_TABLES {
+        tx.execute(&format!("DELETE FROM {} WHERE user_id=?1", table), params!(from))?;
+    }
+    tx.commit()?;
+    crate::router::clear_rate::invalidate_cache();
+    println!("Card {} linked to account {}; its own account {} was merged into it and deleted", card_id, to, from);
+    Ok(())
 }
 
 pub fn save_acc_transfer(uid: i64, password: &str) -> String {
@@ -181,9 +235,14 @@ pub fn setup_sql(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     CREATE TABLE IF NOT EXISTS cards (
         card_id           TEXT NOT NULL PRIMARY KEY,
         user_id           BIGINT NOT NULL,
-        created           BIGINT NOT NULL
+        created           BIGINT NOT NULL,
+        own_account       INT NOT NULL DEFAULT 0
     );
     ", [])?;
+    if conn.prepare("SELECT own_account FROM cards LIMIT 1;").is_err() {
+        println!("Upgrading cards table");
+        conn.execute("ALTER TABLE cards ADD COLUMN own_account INT NOT NULL DEFAULT 0;", [])?;
+    }
     let is_updated = conn.prepare("SELECT user_id FROM migration LIMIT 1;").is_ok();
     if is_updated { return Ok(()); }
     println!("Upgrading migration table");
@@ -283,6 +342,16 @@ mod tests {
         assert!(!account_has_card(mine));
         userdata::delete_account(mine);
         userdata::delete_account(theirs);
+    }
+
+    #[test]
+    fn an_old_cards_table_gains_the_own_account_column() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute("CREATE TABLE cards (card_id TEXT NOT NULL PRIMARY KEY, user_id BIGINT NOT NULL, created BIGINT NOT NULL)", []).unwrap();
+        conn.execute("INSERT INTO cards (card_id, user_id, created) VALUES ('7020392000000061', 5, 1)", []).unwrap();
+        setup_sql(&conn).unwrap();
+        let own: i64 = conn.query_row("SELECT own_account FROM cards WHERE card_id='7020392000000061'", [], |row| row.get(0)).unwrap();
+        assert_eq!(own, 0);
     }
 
     #[test]

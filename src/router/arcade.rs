@@ -9,6 +9,7 @@ use crate::database::arcade as database;
 
 const DEFAULT_MACHINE_NAME: &str = "ARCADE";
 const GUEST_NAME: &str = "GUEST";
+const CARD_PLAYER_NAME: &str = "PLAYER";
 
 pub fn routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
@@ -17,6 +18,10 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             .route("/register", web::post().to(register))
             .route("/session", web::post().to(session))
             .route("/bind", web::post().to(bind))
+            .route("/name", web::post().to(crate::router::arcade_profile::name))
+            .route("/end", web::post().to(crate::router::arcade_profile::end))
+            .route("/ranking", web::post().to(crate::router::arcade_ranking::ranking))
+            .route("/options", web::post().to(crate::router::arcade_options::save))
     );
 }
 
@@ -110,6 +115,23 @@ fn resolve_card(card: &str) -> Option<(i64, String)> {
     Some((user_id, uuid))
 }
 
+// A card nobody has linked gets an account of its own on its first tap. Two
+// cabinets reading the same new card at once both create one; the first mapping
+// written wins and the loser's account is deleted unused.
+fn create_card_account(card: &str) -> Option<(i64, String)> {
+    let (user_id, uuid) = userdata::starter::create(CARD_PLAYER_NAME)?;
+    if !migration::claim_card_for_own_account(card, user_id) {
+        userdata::delete_account(user_id);
+        return resolve_card(card);
+    }
+    println!("arcade: card {} now plays as its own new account {}", card, user_id);
+    Some((user_id, uuid))
+}
+
+fn card_account(card: &str) -> Option<(i64, String)> {
+    resolve_card(card).or_else(|| create_card_account(card))
+}
+
 async fn session(Body(body): Body) -> impl Responder {
     if disabled() {
         return Api(None);
@@ -143,19 +165,22 @@ async fn session(Body(body): Body) -> impl Responder {
         }));
     };
 
-    // A known card plays its own account, with every clear it has ever earned
-    let Some((user_id, uuid)) = resolve_card(&card) else {
-        println!("arcade: machine {} presented a card that is linked to no account", machine_id);
-        return Api(Some(object!{ "unlinked": true }));
+    // A card plays its own account, with every clear it has ever earned
+    let Some((user_id, uuid)) = card_account(&card) else {
+        println!("arcade: machine {} presented a card no account could be made for", machine_id);
+        return Api(None);
     };
     open_card_session(&card, &machine_id);
     let name = userdata::get_name_and_rank(user_id)["user_name"].as_str().unwrap_or("").to_string();
-    Api(Some(object!{
+    let mut answer = object!{
         "user_id": user_id,
         "uuid": uuid,
         "name": name,
-        "unlinked": false
-    }))
+        "unlinked": false,
+        "play_options": crate::router::arcade_options::get(user_id)
+    };
+    crate::router::arcade_profile::open_credit(&mut answer, &card, user_id, body["songs"].as_i64().unwrap_or(0));
+    Api(Some(answer))
 }
 
 pub fn bind_card_to(card: &str, user_id: i64) -> Result<i64, String> {
@@ -289,6 +314,7 @@ pub fn record_play(user_id: i64, body: &JsonValue, cleared: bool) {
     let score = body["live_score"]["score"].as_i64().unwrap_or(0);
     database::insert_play(&machine_id, user_id, live_id, level, score, score_rank(live_id, score), cleared);
     database::touch_machine(&machine_id);
+    crate::router::arcade_profile::song_played(user_id);
 }
 
 // maintenance
@@ -417,6 +443,133 @@ mod tests {
         userdata::delete_account(player);
         assert!(resolve_card("7020392000000002").is_none());
         assert!(migration::card_user("7020392000000002").is_none(), "a mapping to a deleted account survived");
+    }
+
+    // An unlinked card is answered with an account of its own, made on its first
+    // tap and the same one on every tap after, on any cabinet
+    #[test]
+    fn an_unlinked_card_gets_its_own_account_once() {
+        let _lock = crate::runtime::lock_test_data_path();
+
+        let card = "7020392000000041";
+        assert!(migration::card_user(card).is_none());
+
+        let (own, token) = card_account(card).expect("no account was made for a new card");
+        assert_eq!(migration::card_user(card), Some(own));
+        assert_eq!(migration::card_own_account(card), Some(own));
+        assert_eq!(userdata::uid_from_login_token(&token), own);
+        assert_eq!(userdata::get_name_and_rank(own)["user_name"].as_str(), Some(CARD_PLAYER_NAME));
+        assert!(!is_cabinet_account(own));
+
+        assert_eq!(card_account(card), Some((own, token.clone())));
+        assert_eq!(migration::cards_of_account(own), vec![card.to_string()]);
+
+        // A mapping to an account that is gone is replaced by a fresh account
+        let stale = "7020392000000042";
+        let (gone, _) = userdata::starter::create("Gone").unwrap();
+        migration::set_card(stale, gone);
+        userdata::delete_account(gone);
+        let (fresh, _) = card_account(stale).unwrap();
+        assert_ne!(fresh, gone);
+        assert_eq!(migration::card_user(stale), Some(fresh));
+
+        migration::remove_card(card);
+        migration::remove_card(stale);
+        for id in [own, fresh] {
+            userdata::delete_account(id);
+        }
+    }
+
+    // Linking a card that has its own account folds that account into the one it
+    // is linked to: the better record per song, the clears added up, the boards
+    // and the ledger re-attributed - and then the card's account is gone. Once the
+    // card belongs to a real account, linking it elsewhere is a plain re-point.
+    #[test]
+    fn linking_a_card_merges_its_own_account_and_deletes_it() {
+        let _lock = crate::runtime::lock_test_data_path();
+        use crate::database::arcade as db;
+        use crate::router::clear_rate;
+
+        let (machine_account, _) = userdata::starter::create("Cabinet Merge").unwrap();
+        let (guest_account, _) = userdata::starter::create(GUEST_NAME).unwrap();
+        let machine_id = db::generate_machine_id();
+        db::insert_machine(&machine_id, "Cabinet Merge", machine_account, guest_account);
+
+        let card = "7020392000000051";
+        let (own, own_token) = card_account(card).unwrap();
+        let mut played = userdata::get_acc(&own_token);
+        played["live_list"] = jzon::array![
+            { master_live_id: 1100101, level: 4, clear_count: 3, high_score: 300_000, max_combo: 200, auto_enable: 1, updated_time: 10 },
+            { master_live_id: 1100102, level: 2, clear_count: 1, high_score: 50_000, max_combo: 80, auto_enable: 1, updated_time: 10 }
+        ];
+        played["live_mission_list"] = jzon::array![{ master_live_id: 1100101, clear_master_live_mission_ids: [1, 2] }];
+        userdata::save_acc(&own_token, played);
+        clear_rate::live_completed(1100101, 4, false, 300_000, own);
+        clear_rate::live_completed(1100102, 2, false, 50_000, own);
+        db::insert_play(&machine_id, own, 1100101, 4, 300_000, 3, true);
+        db::insert_play(&machine_id, own, 1100102, 2, 50_000, 1, false);
+
+        let (phone, phone_token) = userdata::starter::create("Phone").unwrap();
+        let mut mine = userdata::get_acc(&phone_token);
+        mine["live_list"] = jzon::array![
+            { master_live_id: 1100101, level: 4, clear_count: 2, high_score: 320_000, max_combo: 150, auto_enable: 1, updated_time: 20 }
+        ];
+        mine["live_mission_list"] = jzon::array![{ master_live_id: 1100101, clear_master_live_mission_ids: [2, 3] }];
+        userdata::save_acc(&phone_token, mine);
+        clear_rate::live_completed(1100101, 4, false, 320_000, phone);
+        let gems = userdata::get_acc(&phone_token)["gem"].clone();
+        let cards = userdata::get_acc(&phone_token)["card_list"].len();
+
+        assert_eq!(migration::link_card(card, phone), Ok((card.to_string(), false)));
+
+        // The better of each record
+        let merged = userdata::get_acc(&phone_token);
+        let record = |live: i64, level: i64| merged["live_list"].members()
+            .find(|r| r["master_live_id"] == live && r["level"] == level).cloned().unwrap();
+        assert_eq!(record(1100101, 4)["high_score"].as_i64(), Some(320_000));
+        assert_eq!(record(1100101, 4)["max_combo"].as_i64(), Some(200));
+        assert_eq!(record(1100101, 4)["clear_count"].as_i64(), Some(5));
+        assert_eq!(record(1100102, 2)["high_score"].as_i64(), Some(50_000));
+        let missions = &merged["live_mission_list"].members().find(|r| r["master_live_id"] == 1100101).unwrap()["clear_master_live_mission_ids"];
+        for id in [1, 2, 3] {
+            assert!(missions.contains(id), "live mission {} was lost", id);
+        }
+        // The starter account's gifts stay behind
+        assert_eq!(merged["gem"], gems);
+        assert_eq!(merged["card_list"].len(), cards);
+
+        // The boards name only the account the card now plays as, at its best
+        let entries = |live: i64, uid: i64| clear_rate::board_of(live).members()
+            .filter(|e| e["user"] == uid).map(|e| e["score"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert!(entries(1100101, own).is_empty() && entries(1100102, own).is_empty());
+        assert_eq!(entries(1100101, phone), vec![320_000]);
+        assert_eq!(entries(1100102, phone), vec![50_000]);
+
+        // The ledger follows the player
+        let ledger = db::plays_of_machine(&machine_id);
+        assert_eq!(ledger.len(), 2);
+        assert!(ledger.members().all(|play| play["user_id"] == phone));
+
+        // The card's own account is gone and the card is the phone's
+        assert_eq!(userdata::uid_from_login_token(&own_token), 0);
+        assert!(userdata::get_acc_from_uid(own)["error"].as_bool().unwrap_or(false));
+        assert_eq!(migration::card_user(card), Some(phone));
+        assert!(migration::card_own_account(card).is_none());
+
+        // Linked to a real account now: moving it again merges nothing
+        let (other, other_token) = userdata::starter::create("Other").unwrap();
+        assert_eq!(migration::link_card(card, other), Ok((card.to_string(), true)));
+        assert_eq!(migration::card_user(card), Some(other));
+        assert_eq!(userdata::uid_from_login_token(&phone_token), phone);
+        assert_eq!(userdata::get_acc(&phone_token)["live_list"].len(), 2);
+        assert!(userdata::get_acc(&other_token)["live_list"].is_empty());
+        assert!(db::plays_of_machine(&machine_id).members().all(|play| play["user_id"] == phone));
+
+        migration::remove_card(card);
+        db::delete_machine(&machine_id);
+        for id in [phone, other, machine_account, guest_account] {
+            userdata::delete_account(id);
+        }
     }
 
     // bind_card_to is the cabinet's entrance to the shared link rule
