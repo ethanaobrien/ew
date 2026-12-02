@@ -17,11 +17,19 @@ fn get_asset_hash(req: &HttpRequest, body: &JsonValue) -> Option<String> {
 
     println!("Login on platform: {}", platform);
 
-    let rv = global::get_asset_hash(&body["asset_version"].to_string(), platform);
-    if rv.is_none() {
+    let Some(hash) = global::get_asset_hash(&body["asset_version"].to_string(), platform) else {
         println!("Unknown asset version {}; telling the client to update.", body["asset_version"]);
+        return None;
+    };
+
+    if global::client_no_update(req.headers()) {
+        let own = req.headers().get("aoharu-asset-hash").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !own.is_empty() {
+            println!("No-update client on platform {}; keeping its asset hash {}.", platform, own);
+            return Some(own.to_string());
+        }
     }
-    rv
+    Some(hash)
 }
 
 async fn asset_hash(req: HttpRequest, Body(body): Body) -> impl Responder {
@@ -62,4 +70,71 @@ async fn start(req: HttpRequest, Session { key, body }: Session) -> impl Respond
         "asset_hash": asset_hash,
         "token": hex::encode("Hello") //what is this?
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::test::TestRequest;
+    use jzon::object;
+
+    const LATEST: &str = "690e288e04f748749de26851f838bac9";
+    const LATEST_HASH: &str = "d2fb938ca46519dafcea8d23e3206cc7";
+    const OWN_HASH: &str = "d1b4db937c1af8364d38f08296cbcfae";
+
+    fn request(version: &str, own_hash: &str, no_update: bool) -> HttpRequest {
+        let mut rb = TestRequest::default()
+            .insert_header(("aoharu-asset-version", version))
+            .insert_header(("aoharu-platform", "WindowsPlayer"))
+            .insert_header(("aoharu-asset-hash", own_hash));
+        if no_update {
+            rb = rb.insert_header((global::NO_UPDATE_HEADER, "1"));
+        }
+        rb.to_http_request()
+    }
+
+    fn decode(req: &HttpRequest, resp: impl Responder) -> JsonValue {
+        let body = actix_web::rt::System::new().block_on(async {
+            let resp = resp.respond_to(req).map_into_boxed_body();
+            actix_web::body::to_bytes(resp.into_body()).await.unwrap()
+        });
+        jzon::parse(&crate::encryption::decrypt_packet(&String::from_utf8_lossy(&body)).unwrap()).unwrap()
+    }
+
+    fn call_asset_hash(version: &str, own_hash: &str, no_update: bool) -> JsonValue {
+        let req = request(version, own_hash, no_update);
+        let body = object!{ asset_version: version };
+        let resp = actix_web::rt::System::new().block_on(asset_hash(req.clone(), Body(body)));
+        decode(&req, resp)
+    }
+
+    fn call_start(version: &str, own_hash: &str, no_update: bool) -> JsonValue {
+        let req = request(version, own_hash, no_update);
+        let session = Session { key: "start_no_update".to_string(), body: object!{ asset_version: version } };
+        let resp = actix_web::rt::System::new().block_on(start(req.clone(), session));
+        decode(&req, resp)
+    }
+
+    #[test]
+    fn no_update_client_gets_its_own_hash_back() {
+        let _lock = crate::runtime::lock_test_data_path();
+        crate::runtime::set_disable_noupdate(false);
+
+        for call in [call_asset_hash, call_start] {
+            assert_eq!(call(LATEST, OWN_HASH, false)["data"]["asset_hash"], LATEST_HASH);
+            assert_eq!(call(LATEST, OWN_HASH, true)["data"]["asset_hash"], OWN_HASH);
+            assert_eq!(call(LATEST, "", true)["data"]["asset_hash"], LATEST_HASH);
+            let unknown = call("0123456789abcdef0123456789abcdef", OWN_HASH, true);
+            assert_eq!(unknown["code"], ResultCode::ErrorGameVersionUpdated as i32);
+        }
+    }
+
+    #[test]
+    fn no_update_header_is_ignored_when_disabled() {
+        let _lock = crate::runtime::lock_test_data_path();
+        crate::runtime::set_disable_noupdate(true);
+        let hashes = [call_asset_hash, call_start].map(|call| call(LATEST, OWN_HASH, true)["data"]["asset_hash"].clone());
+        crate::runtime::set_disable_noupdate(false);
+        assert_eq!(hashes, [LATEST_HASH, LATEST_HASH]);
+    }
 }

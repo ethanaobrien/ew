@@ -165,6 +165,7 @@ static EASTER_HASHES: &[(&str, &str)] = &[
 ];
 
 pub const PROTOCOL_HEADER: &str = "X-Protocol-Version";
+pub const NO_UPDATE_HEADER: &str = "AOHARU-NO-UPDATE";
 
 pub fn client_protocol_version(req: &HttpRequest) -> u32 {
     req.headers()
@@ -172,6 +173,15 @@ pub fn client_protocol_version(req: &HttpRequest) -> u32 {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
+}
+
+// A -noupdate client (an arcade cabinet with no route to the asset server) keeps
+// the asset hash it was packed with; honoured unless --disable-noupdate is set
+pub fn client_no_update(headers: &HeaderMap) -> bool {
+    !crate::get_args().disable_noupdate && headers
+        .get(NO_UPDATE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1")
 }
 
 pub fn get_player_region(asset_version: &str) -> Option<String> {
@@ -241,7 +251,7 @@ pub fn check_asset_headers(headers: &HeaderMap, check_hash: bool) -> Option<Resu
     if valid.is_empty() {
         return Some(ResultCode::ErrorGameVersionUpdated);
     }
-    if !check_hash {
+    if !check_hash || client_no_update(headers) {
         return None;
     }
 
@@ -523,6 +533,7 @@ mod platform_tests {
 
     #[test]
     fn host_version_overrides_keep_jp_and_global_distinct() {
+        let _lock = crate::runtime::lock_test_data_path();
         crate::runtime::apply_config_json(
             r#"{"assetVersion":"jp-test-version","enAssetVersion":"gl-test-version","jpAndroidAssetHash":"jp-test-hash","enAndroidAssetHash":"gl-test-hash"}"#,
         );
@@ -554,5 +565,42 @@ mod platform_tests {
         assert_eq!(preferred_hash(latest, "Linux"), None);
         assert!(valid_hashes(latest, "macOS").is_empty());
         assert!(preferred_hash(latest, "Windows").is_some());
+    }
+
+    const LATEST: &str = "690e288e04f748749de26851f838bac9";
+    const OLD_HASH: &str = "d1b4db937c1af8364d38f08296cbcfae";
+
+    fn gate(version: &str, hash: &str, no_update: Option<&str>) -> Option<i32> {
+        let mut rb = actix_web::test::TestRequest::default()
+            .insert_header(("aoharu-asset-version", version))
+            .insert_header(("aoharu-platform", "WindowsPlayer"))
+            .insert_header(("aoharu-asset-hash", hash));
+        if let Some(value) = no_update {
+            rb = rb.insert_header((NO_UPDATE_HEADER, value));
+        }
+        check_asset_headers(rb.to_http_request().headers(), true).map(|code| code as i32)
+    }
+
+    #[test]
+    fn no_update_header_skips_only_the_hash_check() {
+        let _lock = crate::runtime::lock_test_data_path();
+        crate::runtime::set_disable_noupdate(false);
+        let resource = Some(ResultCode::ErrorResourceUpdated as i32);
+        let version = Some(ResultCode::ErrorGameVersionUpdated as i32);
+
+        assert_eq!(gate(LATEST, OLD_HASH, None), resource);
+        assert_eq!(gate(LATEST, OLD_HASH, Some("0")), resource);
+        assert_eq!(gate(LATEST, OLD_HASH, Some("1")), None);
+        assert_eq!(gate(LATEST, OLD_HASH, Some(" 1 ")), None);
+        assert_eq!(gate("0123456789abcdef0123456789abcdef", OLD_HASH, Some("1")), version);
+    }
+
+    #[test]
+    fn no_update_header_is_ignored_when_disabled() {
+        let _lock = crate::runtime::lock_test_data_path();
+        crate::runtime::set_disable_noupdate(true);
+        let result = gate(LATEST, OLD_HASH, Some("1"));
+        crate::runtime::set_disable_noupdate(false);
+        assert_eq!(result, Some(ResultCode::ErrorResourceUpdated as i32));
     }
 }

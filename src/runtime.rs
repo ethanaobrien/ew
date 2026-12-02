@@ -36,6 +36,7 @@ pub struct HostConfig {
     pub owner: Vec<i64>,
     pub hidden: bool,
     pub force_updates: bool,
+    pub disable_noupdate: bool,
     pub disable_imports: bool,
     pub disable_exports: bool,
     pub linux_asset_hash: String,
@@ -66,6 +67,10 @@ pub fn set_enable_custom_3dmv(enabled: bool) {
 
 pub fn set_enable_arcade(enabled: bool) {
     HOST_CONFIG.write().unwrap().enable_arcade = enabled;
+}
+
+pub fn set_disable_noupdate(disabled: bool) {
+    HOST_CONFIG.write().unwrap().disable_noupdate = disabled;
 }
 
 // The custom-card nerf band. Meaningful only with enable_custom_cards; kept
@@ -200,6 +205,7 @@ pub fn apply_config_json(json: &str) {
     cfg.owner = parsed["ownerUids"].members().filter_map(|v| v.as_i64()).collect();
     cfg.hidden = parsed["hidden"].as_bool().unwrap_or(false);
     cfg.force_updates = parsed["forceUpdates"].as_bool().unwrap_or(false);
+    cfg.disable_noupdate = parsed["disableNoupdate"].as_bool().unwrap_or(false);
     cfg.disable_imports = parsed["disableImports"].as_bool().unwrap_or(false);
     cfg.disable_exports = parsed["disableExports"].as_bool().unwrap_or(false);
     cfg.enable_custom_songs = parsed["enableCustomSongs"].as_bool().unwrap_or(false);
@@ -261,6 +267,7 @@ pub fn overlay_args(args: &mut crate::options::Args) {
     }
     args.hidden |= cfg.hidden;
     args.force_updates |= cfg.force_updates;
+    args.disable_noupdate |= cfg.disable_noupdate;
     args.disable_imports |= cfg.disable_imports;
     args.disable_exports |= cfg.disable_exports;
     // Overlay only ever enables the features; a command-line --enable-custom-*
@@ -312,12 +319,12 @@ pub fn lock_test_data_path() -> std::sync::MutexGuard<'static, ()> {
 fn android_host_config_updates_owner_and_feature_options() {
     use clap::Parser;
     let _guard = lock_test_data_path();
-    apply_config_json(r#"{"ownerUids":[42,84],"hidden":true,"forceUpdates":true,"disableImports":true,"disableExports":true,"enableCustomSongs":true,"enableCustomCards":true,"nerfCustomCards":true,"enableCustom3dmv":true,"enableArcade":true,"linuxAssetHash":"linux-hash","macosAssetHash":"mac-hash","globalAndroid":"https://example.com/gl.apk","arcadeMachineTtl":45,"arcadeSessionTtl":15}"#);
+    apply_config_json(r#"{"ownerUids":[42,84],"hidden":true,"forceUpdates":true,"disableNoupdate":true,"disableImports":true,"disableExports":true,"enableCustomSongs":true,"enableCustomCards":true,"nerfCustomCards":true,"enableCustom3dmv":true,"enableArcade":true,"linuxAssetHash":"linux-hash","macosAssetHash":"mac-hash","globalAndroid":"https://example.com/gl.apk","arcadeMachineTtl":45,"arcadeSessionTtl":15}"#);
     let mut args = crate::options::Args::parse_from(["ew"]);
     overlay_args(&mut args);
     assert_eq!(get_owners(), vec![42, 84]);
     assert_eq!(args.owner, vec![42, 84]);
-    assert!(args.hidden && args.force_updates && args.disable_imports && args.disable_exports);
+    assert!(args.hidden && args.force_updates && args.disable_noupdate && args.disable_imports && args.disable_exports);
     assert!(args.enable_custom_songs && args.enable_custom_cards && args.nerf_custom_cards);
     assert!(get_nerf_custom_cards());
     assert!(args.enable_custom_3dmv && args.enable_arcade);
@@ -333,13 +340,14 @@ fn android_host_config_updates_owner_and_feature_options() {
     assert!(get_owners().is_empty());
     assert!(!reset.enable_custom_songs);
     assert!(!reset.hidden);
+    assert!(!reset.disable_noupdate);
     assert!(!get_nerf_custom_cards());
 
     let mut cli = crate::options::Args::parse_from([
-        "ew", "--force-updates", "--hidden", "--disable-imports",
+        "ew", "--force-updates", "--disable-noupdate", "--hidden", "--disable-imports",
         "--disable-exports", "--owner", "123",
     ]);
     overlay_args(&mut cli);
-    assert!(cli.force_updates && cli.hidden && cli.disable_imports && cli.disable_exports);
+    assert!(cli.force_updates && cli.disable_noupdate && cli.hidden && cli.disable_imports && cli.disable_exports);
     assert_eq!(cli.owner, vec![123]);
 }

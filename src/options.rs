@@ -95,6 +95,9 @@ pub struct Args {
     #[arg(long, default_value_t = false, help = "Force an application update for asset versions not marked as latest")]
     pub force_updates: bool,
 
+    #[arg(long, default_value_t = false, help = "Ignore the AOHARU-NO-UPDATE header sent by -noupdate clients (arcade cabinets that can't reach the asset server). By default such a client keeps its own asset hash and is never told to download resources")]
+    pub disable_noupdate: bool,
+
     #[arg(long, default_value = "", help = "Asset hash for windows client.")]
     pub windows_asset_hash: String,
 
