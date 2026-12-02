@@ -116,15 +116,14 @@ impl AssetVersion {
     }
 }
 
-fn valid_hashes(asset_version: &str, platform: &str) -> Vec<String> {
-    let args = crate::get_args();
+fn valid_hashes(asset_version: &str, platform: &str, force_updates: bool) -> Vec<String> {
     let mut out = Vec::new();
     for entry in ASSET_VERSIONS {
         if entry.platform != platform {
             continue;
         }
         if entry.version == asset_version && !entry.hash.is_empty() {
-            if entry.latest || !args.force_updates {
+            if entry.latest || !force_updates {
                 out.push(entry.stock_hash());
             }
         }
@@ -247,11 +246,12 @@ pub fn check_asset_headers(headers: &HeaderMap, check_hash: bool) -> Option<Resu
         return None;
     }
 
-    let valid = valid_hashes(asset_version, platform);
+    let no_update = client_no_update(headers);
+    let valid = valid_hashes(asset_version, platform, crate::get_args().force_updates && !no_update);
     if valid.is_empty() {
         return Some(ResultCode::ErrorGameVersionUpdated);
     }
-    if !check_hash || client_no_update(headers) {
+    if !check_hash || no_update {
         return None;
     }
 
@@ -542,7 +542,7 @@ mod platform_tests {
         assert_eq!(get_player_region("gl-test-version").as_deref(), Some("GL"));
         assert_eq!(preferred_hash("jp-test-version", "Android").as_deref(), Some("jp-test-hash"));
         assert_eq!(preferred_hash("gl-test-version", "Android").as_deref(), Some("gl-test-hash"));
-        assert!(valid_hashes("gl-test-version", "Android").contains(&"gl-test-hash".to_string()));
+        assert!(valid_hashes("gl-test-version", "Android", false).contains(&"gl-test-hash".to_string()));
         assert!(!ASSET_VERSIONS.iter().any(|entry| entry.region == "GL" && entry.latest));
 
         crate::runtime::apply_config_json("{}");
@@ -563,8 +563,16 @@ mod platform_tests {
         let latest = ASSET_VERSIONS.iter().find(|e| e.latest && e.platform == "Windows").unwrap().version;
         assert_eq!(preferred_hash(latest, "macOS"), None);
         assert_eq!(preferred_hash(latest, "Linux"), None);
-        assert!(valid_hashes(latest, "macOS").is_empty());
+        assert!(valid_hashes(latest, "macOS", false).is_empty());
         assert!(preferred_hash(latest, "Windows").is_some());
+    }
+
+    // --force-updates turns a superseded version away, but not for a -noupdate client
+    #[test]
+    fn force_updates_spares_no_update_clients() {
+        let old = ASSET_VERSIONS.iter().find(|e| !e.latest && e.platform == "Windows" && !e.hash.is_empty()).unwrap().version;
+        assert!(valid_hashes(old, "Windows", true).is_empty());
+        assert!(!valid_hashes(old, "Windows", false).is_empty());
     }
 
     const LATEST: &str = "690e288e04f748749de26851f838bac9";
