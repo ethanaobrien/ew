@@ -193,6 +193,34 @@ pub fn move_board_entries(conn: &rusqlite::Connection, schema: &str, from: i64, 
     Ok(())
 }
 
+// Takes every board row matching `gone` off every song's board. A row whose
+// account no longer exists has no cards to show, and the client's ranking
+// screen fails on it
+pub fn remove_board_entries(gone: impl Fn(i64) -> bool) {
+    let write = DATABASE.lock_and_transact(|conn| {
+        let boards: Vec<(i64, String)> = {
+            let mut stmt = conn.prepare("SELECT live_id, score_data FROM scores")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (live_id, stored) in boards {
+            let scores = jzon::parse(&stored).unwrap_or_else(|_| array![]);
+            let mut kept = array![];
+            for entry in scores.members().filter(|entry| !gone(entry["user"].as_i64().unwrap_or(0))) {
+                kept.push(entry.clone()).unwrap();
+            }
+            if kept.len() != scores.len() {
+                conn.execute("UPDATE scores SET score_data=?1 WHERE live_id=?2", params!(jzon::stringify(kept), live_id))?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = write {
+        println!("Failed to remove board entries: {e}");
+    }
+    invalidate_cache();
+}
+
 #[cfg(test)]
 pub fn board_of(live_id: i64) -> JsonValue {
     jzon::parse(&DATABASE.lock_and_select("SELECT score_data FROM scores WHERE live_id=?1", params!(live_id)).unwrap_or(String::from("[]"))).unwrap()

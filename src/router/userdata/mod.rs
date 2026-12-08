@@ -709,6 +709,14 @@ pub fn delete_account(user_id: i64) {
     crate::router::custom_song::purge_owner(user_id);
     crate::router::custom_card::purge_owner(user_id);
     crate::router::custom_3dmv::purge_owner(user_id);
+    crate::router::clear_rate::remove_board_entries(|uid| uid == user_id);
+    crate::router::event_ranking::remove_board_entries(|uid| uid == user_id);
+}
+
+// Clears board rows left by accounts deleted before delete_account took them off
+pub fn remove_orphaned_board_entries() {
+    crate::router::clear_rate::remove_board_entries(|uid| !acc_exists(uid));
+    crate::router::event_ranking::remove_board_entries(|uid| !acc_exists(uid));
 }
 
 pub fn has_transfer_password(user_id: i64) -> bool {

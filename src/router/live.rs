@@ -778,8 +778,10 @@ pub fn live_end_ex(req: &HttpRequest, key: &str, body: &JsonValue, skipped: bool
     // The account the per-song board is keyed by, or 0 to leave the board alone —
     // clear_rate::update_live_score's own "no user, no board entry" guard, which is how
     // /live/retire already counts a play it must not rank. The clear-rate counters still
-    // get the play either way: a public multi live really was played.
-    let board_uid = if update_score_board { user["user"]["id"].as_i64().unwrap() } else { 0 };
+    // get the play either way: a public multi live really was played. A cabinet's
+    // guest credit is kept off the board too.
+    let uid = user["user"]["id"].as_i64().unwrap();
+    let board_uid = if update_score_board && !arcade::is_guest_account(uid) { uid } else { 0 };
 
     let missions;
     if skipped {

@@ -68,6 +68,24 @@ pub fn live_completed(event_id: u32, uid: i64, score: i64, star_level: i64) {
     }
 }
 
+// Takes every row matching `gone` off every event's board, the same as
+// clear_rate::remove_board_entries does for the song boards
+pub fn remove_board_entries(gone: impl Fn(i64) -> bool) {
+    let events = DATABASE.lock_and_select_all("SELECT event_id FROM scores", params!()).unwrap_or(array![]);
+    for event in events.members() {
+        let event_id = event.as_i64().unwrap_or(0);
+        let scores = get_raw_info(event_id as u32);
+        let mut kept = array![];
+        for entry in scores.members().filter(|entry| !gone(entry["user"].as_i64().unwrap_or(0))) {
+            kept.push(entry.clone()).unwrap();
+        }
+        if kept.len() != scores.len() {
+            DATABASE.lock_and_exec("UPDATE scores SET score_data=?1 WHERE event_id=?2", params!(jzon::stringify(kept), event_id));
+        }
+    }
+    crate::lock_onto_mutex!(CACHED_DATA).take();
+}
+
 pub fn get_raw_info(event: u32) -> JsonValue {
     let info = DATABASE.lock_and_select("SELECT score_data FROM scores WHERE event_id=?1", params!(event)).unwrap_or(String::from("[]"));
     jzon::parse(&info).unwrap()

@@ -41,6 +41,7 @@ pub async fn run_server(in_thread: bool) -> std::io::Result<()> {
         println!("Purged {} accounts", ct);
     }
 
+    router::userdata::remove_orphaned_board_entries();
     router::custom_song::sweep_audio();
     router::custom_3dmv::sweep_blobs();
     router::multi_live::start_sweeper();

@@ -53,6 +53,11 @@ pub fn is_cabinet_account(user_id: i64) -> bool {
     !disabled() && database::machine_of_account(user_id).is_some()
 }
 
+// A cabinet's guest account: what a credit plays as when no card is presented
+pub fn is_guest_account(user_id: i64) -> bool {
+    !disabled() && database::machine_of_account(user_id).is_some_and(|machine| machine["guest_user_id"].as_i64() == Some(user_id))
+}
+
 pub fn card_relinked(card: &str) {
     if !disabled() {
         database::clear_card_session(card);
@@ -737,5 +742,52 @@ mod tests {
         assert_eq!(userdata::uid_from_login_token(&player_token), player);
 
         db::delete_machine(&live_id);
+    }
+
+    // Only the guest a credit plays as counts as a guest: the machine's own
+    // account and a player account do not
+    #[test]
+    fn only_a_cabinets_guest_is_a_guest_account() {
+        let _lock = crate::runtime::lock_test_data_path();
+
+        let (machine_account, _) = userdata::starter::create("Guest Check Cabinet").unwrap();
+        let (guest_account, _) = userdata::starter::create("Guest Check Cabinet").unwrap();
+        let machine_id = database::generate_machine_id();
+        database::insert_machine(&machine_id, "Guest Check Cabinet", machine_account, guest_account);
+        let (player, _) = userdata::starter::create("Guest Check Player").unwrap();
+
+        assert!(is_guest_account(guest_account));
+        assert!(!is_guest_account(machine_account));
+        assert!(!is_guest_account(player));
+
+        database::delete_machine(&machine_id);
+        for id in [machine_account, guest_account, player] {
+            userdata::delete_account(id);
+        }
+    }
+
+    // Removing a cabinet deletes its guest, and the guest's scores go with it
+    #[test]
+    fn a_removed_cabinets_guest_leaves_no_board_rows() {
+        use crate::router::clear_rate;
+        let _lock = crate::runtime::lock_test_data_path();
+
+        let (machine_account, _) = userdata::starter::create("Board Cabinet").unwrap();
+        let (guest_account, _) = userdata::starter::create("Board Cabinet").unwrap();
+        let machine_id = database::generate_machine_id();
+        database::insert_machine(&machine_id, "Board Cabinet", machine_account, guest_account);
+        let (player, _) = userdata::starter::create("Board Player").unwrap();
+
+        clear_rate::live_completed(1100301, 4, false, 200_000, guest_account);
+        clear_rate::live_completed(1100301, 4, false, 100_000, player);
+        webui_remove_machine(&machine_id).unwrap();
+
+        let board = clear_rate::board_of(1100301);
+        let users: Vec<i64> = board.members().filter_map(|row| row["user"].as_i64()).collect();
+        assert!(!users.contains(&guest_account), "a deleted guest stayed on the board");
+        assert!(users.contains(&player));
+
+        userdata::delete_account(player);
+        assert!(clear_rate::board_of(1100301).members().all(|row| row["user"].as_i64() != Some(player)));
     }
 }

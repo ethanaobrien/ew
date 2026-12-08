@@ -3,8 +3,8 @@
 //
 // The boards themselves are the ordinary per-song ones (clear_rate's `scores`),
 // row for row what /api/live/ranking answers, so a card player appears under
-// their account's name and a guest play under the cabinet's name - the guest
-// account is renamed to its machine at every credit. What this adds is the
+// their account's name; a guest credit never reaches a board (live_end_ex
+// leaves it off). What this adds is the
 // choice of songs: a cabinet cannot ask for every song's board one by one, so
 // it is handed the boards of the songs most recently played on any cabinet,
 // skipping the ones nobody has a score on yet.
@@ -54,8 +54,7 @@ mod tests {
     use super::*;
 
     // The newest-played song comes first, a song played without a score on its
-    // board is left out, and every row names the account that set it - the guest
-    // under the machine name it was given for the credit
+    // board is left out, and every row names the account that set it
     #[test]
     fn the_boards_follow_the_cabinets_latest_songs() {
         let _lock = crate::runtime::lock_test_data_path();
@@ -65,11 +64,12 @@ mod tests {
         let machine_id = database::generate_machine_id();
         database::insert_machine(&machine_id, "Ranking Cabinet", machine_account, guest_account);
         let (player, _) = userdata::starter::create("Ranked Player").unwrap();
+        let (other, _) = userdata::starter::create("Other Player").unwrap();
 
         clear_rate::live_completed(1100201, 4, false, 310_000, player);
         database::insert_play(&machine_id, player, 1100201, 4, 310_000, 3, true);
-        clear_rate::live_completed(1100202, 2, false, 120_000, guest_account);
-        database::insert_play(&machine_id, guest_account, 1100202, 2, 120_000, 2, true);
+        clear_rate::live_completed(1100202, 2, false, 120_000, other);
+        database::insert_play(&machine_id, other, 1100202, 2, 120_000, 2, true);
         clear_rate::live_completed(1100202, 2, false, 90_000, player);
         database::insert_play(&machine_id, player, 1100202, 2, 90_000, 1, true);
         // Failed: in the ledger, never on a board
@@ -83,11 +83,11 @@ mod tests {
         let latest = &boards[0]["ranking_list"];
         assert_eq!(latest[0]["rank"].as_i64(), Some(1));
         assert_eq!(latest[0]["score"].as_i64(), Some(120_000));
-        assert_eq!(latest[0]["user"]["name"].as_str(), Some("Ranking Cabinet"));
+        assert_eq!(latest[0]["user"]["name"].as_str(), Some("Other Player"));
         assert_eq!(latest[1]["score"].as_i64(), Some(90_000));
         assert_eq!(latest[1]["user"]["name"].as_str(), Some("Ranked Player"));
 
-        for id in [machine_account, guest_account, player] {
+        for id in [machine_account, guest_account, player, other] {
             userdata::delete_account(id);
         }
     }
