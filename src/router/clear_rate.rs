@@ -392,7 +392,7 @@ pub async fn clearrate(req: HttpRequest) -> impl Responder {
 }
 
 pub async fn ranking(req: HttpRequest, Session { key, body }: Session) -> impl Responder {
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
     let self_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     let live = body["master_live_id"].as_i64().unwrap();
 

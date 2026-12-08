@@ -340,7 +340,7 @@ async fn migration(Body(body): Body) -> impl Responder {
 
 async fn detail(req: HttpRequest, Session { key, body }: Session) -> impl Responder {
     let friends = userdata::get_acc_friends(&key);
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
 
     let mut user_detail_list = array![];
     for data in body["user_ids"].members() {

@@ -93,7 +93,7 @@ fn random_number(lowest: usize, highest: usize) -> usize {
 }
 
 async fn guest(req: HttpRequest, Login(key): Login) -> impl Responder {
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
     let user_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     let friends = userdata::get_acc_friends(&key);
     let user = userdata::get_acc(&key);

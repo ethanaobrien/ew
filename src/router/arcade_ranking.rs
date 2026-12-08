@@ -21,7 +21,7 @@ pub async fn ranking(req: HttpRequest, Session { key, .. }: Session) -> impl Res
     if arcade::disabled() {
         return Api(None);
     }
-    let protocol = global::client_protocol_version(&req);
+    let protocol = global::card_view_protocol(&req);
     let self_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     Api(Some(object!{
         "boards": boards(self_id, protocol)

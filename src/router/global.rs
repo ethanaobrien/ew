@@ -165,6 +165,7 @@ static EASTER_HASHES: &[(&str, &str)] = &[
 
 pub const PROTOCOL_HEADER: &str = "X-Protocol-Version";
 pub const NO_UPDATE_HEADER: &str = "AOHARU-NO-UPDATE";
+pub const CUSTOM_CONTENT_OFF_HEADER: &str = "AOHARU-CUSTOM-CONTENT-OFF";
 
 pub fn client_protocol_version(req: &HttpRequest) -> u32 {
     req.headers()
@@ -172,6 +173,22 @@ pub fn client_protocol_version(req: &HttpRequest) -> u32 {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
+}
+
+// The protocol other players' cards are shown at. A client with its custom
+// content switched off registered no custom cards, so it gets the official
+// stand-ins a client older than custom cards gets
+pub fn card_view_protocol(req: &HttpRequest) -> u32 {
+    let protocol = client_protocol_version(req);
+    let custom_content_off = req.headers()
+        .get(CUSTOM_CONTENT_OFF_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "1");
+    if custom_content_off {
+        protocol.min(crate::router::card::PROTOCOL_VERSION - 1)
+    } else {
+        protocol
+    }
 }
 
 // A -noupdate client (an arcade cabinet with no route to the asset server) keeps
@@ -610,5 +627,26 @@ mod platform_tests {
         let result = gate(LATEST, OLD_HASH, Some("1"));
         crate::runtime::set_disable_noupdate(false);
         assert_eq!(result, Some(ResultCode::ErrorResourceUpdated as i32));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::test::TestRequest;
+
+    // A client with its custom content off is shown cards as a client older
+    // than custom cards is; every other client keeps its own protocol
+    #[test]
+    fn custom_content_off_caps_the_card_protocol() {
+        let off = TestRequest::default()
+            .insert_header((PROTOCOL_HEADER, "6"))
+            .insert_header((CUSTOM_CONTENT_OFF_HEADER, "1"))
+            .to_http_request();
+        assert_eq!(card_view_protocol(&off), crate::router::card::PROTOCOL_VERSION - 1);
+        let on = TestRequest::default().insert_header((PROTOCOL_HEADER, "6")).to_http_request();
+        assert_eq!(card_view_protocol(&on), 6);
+        let old = TestRequest::default().insert_header((CUSTOM_CONTENT_OFF_HEADER, "1")).to_http_request();
+        assert_eq!(card_view_protocol(&old), 0);
     }
 }

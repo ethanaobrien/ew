@@ -307,7 +307,7 @@ pub fn get_rank(event: u32, user_id: u64) -> u32 {
 }
 
 async fn ranking(req: HttpRequest, Body(body): Body) -> impl Responder {
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
     let master_event_id = body["master_event_id"].as_u32().unwrap();
     let scores = crate::router::event_ranking::get_scores_json().await[master_event_id as usize].clone();
     let mut rv = array![];

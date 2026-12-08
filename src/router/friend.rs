@@ -21,7 +21,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
 }
 
 async fn friend(req: HttpRequest, Session { key, body }: Session) -> impl Responder {
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
     let user_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     let friends = userdata::get_acc_friends(&key);
 
@@ -55,7 +55,7 @@ async fn ids(Login(key): Login) -> impl Responder {
 }
 
 async fn recommend(req: HttpRequest, Login(key): Login) -> impl Responder {
-    let protocol = crate::router::global::client_protocol_version(&req);
+    let protocol = crate::router::global::card_view_protocol(&req);
     let user_id = userdata::get_acc(&key)["user"]["id"].as_i64().unwrap();
     let friends = userdata::get_acc_friends(&key);
 
@@ -84,7 +84,7 @@ async fn search(req: HttpRequest, Session { key, body }: Session) -> impl Respon
     let friends = userdata::get_acc_friends(&key);
 
     let uid = body["user_id"].as_i64().unwrap();
-    let user = guest::get_user(uid, &friends, guest::UserView::Detail, crate::router::global::client_protocol_version(&req));
+    let user = guest::get_user(uid, &friends, guest::UserView::Detail, crate::router::global::card_view_protocol(&req));
 
     Api(Some(if user.is_empty() {
         array![]
